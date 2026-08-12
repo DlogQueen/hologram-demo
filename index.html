@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hologram Demo — Solve et Coagula</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #000; overflow: hidden; font-family: system-ui, sans-serif; }
+    #status {
+      position: fixed; top: 0; left: 0; right: 0;
+      padding: 12px 16px; z-index: 100;
+      font-size: 14px; text-align: center;
+      background: rgba(0,0,0,0.7); color: #fff;
+      border-bottom: 1px solid rgba(255,255,255,0.1);
+      display: flex; align-items: center; justify-content: center; gap: 8px;
+    }
+    #status .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+    #status .dot.green { background: #4ade80; }
+    #status .dot.red { background: #ef4444; }
+    #status .dot.yellow { background: #facc15; }
+    #enter-btn {
+      position: fixed; bottom: 60px; left: 50%; transform: translateX(-50%);
+      padding: 16px 40px; font-size: 18px; font-weight: 600;
+      background: #7c3aed; color: #fff; border: none; border-radius: 40px;
+      cursor: pointer; z-index: 100; box-shadow: 0 4px 20px rgba(124,58,237,0.5);
+      transition: transform 0.2s;
+    }
+    #enter-btn:hover { transform: translateX(-50%) scale(1.05); }
+    #enter-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    #enter-btn.hidden { display: none; }
+    #hint {
+      position: fixed; bottom: 130px; left: 50%; transform: translateX(-50%);
+      color: rgba(255,255,255,0.5); font-size: 13px; z-index: 100;
+      text-align: center;
+    }
+    canvas { display: block; width: 100%; height: 100%; }
+  </style>
+</head>
+<body>
+  <div id="status"><span class="dot yellow"></span> Loading...</div>
+  <div id="hint">Opens in passthrough AR on Quest 3</div>
+  <button id="enter-btn" disabled>Enter AR</button>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+    }
+  }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+
+    const statusEl = document.getElementById('status');
+    const enterBtn = document.getElementById('enter-btn');
+    const hintEl = document.getElementById('hint');
+    const setStatus = (text, color) => {
+      statusEl.innerHTML = `<span class="dot ${color}"></span> ${text}`;
+    };
+
+    // --- Probe WebXR ---
+    let xrSupported = false;
+    if (!navigator.xr) {
+      setStatus('WebXR not available (use HTTPS + Quest Browser)', 'red');
+      enterBtn.textContent = 'Not supported';
+    } else {
+      navigator.xr.isSessionSupported('immersive-ar').then(supported => {
+        xrSupported = supported;
+        if (supported) {
+          setStatus('AR ready — tap Enter', 'green');
+          enterBtn.disabled = false;
+          hintEl.textContent = 'Tap Enter AR to see the hologram in your room';
+        } else {
+          setStatus('Immersive AR not supported on this device', 'red');
+          enterBtn.textContent = 'AR unavailable';
+        }
+      });
+    }
+
+    // --- Scene setup (renders in 2D before AR) ---
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.xr.enabled = true;
+    document.body.prepend(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    // AR passthrough = transparent background
+    scene.background = null;
+
+    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(0, 1.6, 3);
+
+    // --- The hologram: a floating video plane (placeholder cube for now) ---
+    // Step 1: placeholder geometry
+    const geo = new THREE.PlaneGeometry(1.2, 1.8);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x7c3aed,
+      transparent: true,
+      opacity: 0.6,
+      side: THREE.DoubleSide
+    });
+    const hologram = new THREE.Mesh(geo, mat);
+    hologram.position.set(0, 1.2, -1.5);
+    hologram.rotation.y = 0;
+    scene.add(hologram);
+
+    // Border glow effect
+    const borderMat = new THREE.MeshBasicMaterial({
+      color: 0x7c3aed,
+      transparent: true,
+      opacity: 0.3,
+      wireframe: true
+    });
+    const border = new THREE.Mesh(new THREE.PlaneGeometry(1.26, 1.86), borderMat);
+    border.position.copy(hologram.position);
+    border.rotation.copy(hologram.rotation);
+    scene.add(border);
+
+    // Subtle floating animation
+    let time = 0;
+
+    // --- Lighting (for AR, we rely on passthrough, but add ambient for the model) ---
+    const ambient = new THREE.AmbientLight(0xffffff, 0.5);
+    scene.add(ambient);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1);
+    dirLight.position.set(1, 2, 1);
+    scene.add(dirLight);
+
+    // --- Handle window resize ---
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // --- Enter AR button ---
+    enterBtn.addEventListener('click', async () => {
+      if (!navigator.xr || !xrSupported) return;
+
+      try {
+        const session = await navigator.xr.requestSession('immersive-ar', {
+          optionalFeatures: ['local-floor', 'hand-tracking']
+        });
+        renderer.xr.setSession(session);
+        enterBtn.classList.add('hidden');
+        hintEl.classList.add('hidden');
+        setStatus('Hologram active — walk around it', 'green');
+      } catch (err) {
+        setStatus(`AR session failed: ${err.message}`, 'red');
+        console.error(err);
+      }
+    });
+
+    // --- Animation loop ---
+    function animate() {
+      time += 0.01;
+
+      // Float up and down
+      hologram.position.y = 1.2 + Math.sin(time * 0.8) * 0.05;
+      border.position.copy(hologram.position);
+
+      // Pulse opacity
+      mat.opacity = 0.5 + Math.sin(time * 1.2) * 0.15;
+      borderMat.opacity = 0.2 + Math.sin(time * 1.2) * 0.15;
+
+      // Slow rotation
+      hologram.rotation.y += 0.002;
+      border.rotation.y = hologram.rotation.y;
+
+      renderer.render(scene, camera);
+    }
+    renderer.setAnimationLoop(animate);
+  </script>
+</body>
+</html>
