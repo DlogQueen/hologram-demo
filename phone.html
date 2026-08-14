@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hologram Demo — Phone Sender</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #000; font-family: system-ui, sans-serif; color: #fff; overflow: hidden; }
+    video { width: 100%; height: 100vh; object-fit: cover; transform: scaleX(-1); }
+    #overlay {
+      position: fixed; inset: 0; z-index: 10;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 16px; padding: 24px; background: rgba(0,0,0,0.4);
+    }
+    #overlay.hidden { display: none; }
+    input {
+      font-size: 24px; text-align: center; letter-spacing: 4px;
+      padding: 12px; border-radius: 8px; border: none; width: 200px;
+      text-transform: uppercase;
+    }
+    button {
+      padding: 14px 32px; font-size: 16px; font-weight: 600;
+      background: #7c3aed; color: #fff; border: none; border-radius: 40px;
+    }
+    #status {
+      position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+      z-index: 10; font-size: 13px; background: rgba(0,0,0,0.6);
+      padding: 8px 16px; border-radius: 20px;
+    }
+  </style>
+</head>
+<body>
+  <video id="localVideo" autoplay playsinline muted></video>
+
+  <div id="overlay">
+    <div>Room code (type the same one on the Quest)</div>
+    <input id="roomInput" maxlength="6" placeholder="ABC123">
+    <button id="startBtn">Start streaming</button>
+  </div>
+  <div id="status" class="hidden"></div>
+
+  <script>
+    const localVideo = document.getElementById('localVideo');
+    const overlay = document.getElementById('overlay');
+    const roomInput = document.getElementById('roomInput');
+    const startBtn = document.getElementById('startBtn');
+    const statusEl = document.getElementById('status');
+
+    const setStatus = (text) => {
+      statusEl.textContent = text;
+      statusEl.classList.remove('hidden');
+    };
+
+    // Random 4-char code prefilled so there's less to type -- still editable to match a code chosen on the Quest side instead.
+    roomInput.value = Math.random().toString(36).slice(2, 6).toUpperCase();
+
+    let ws, pc, localStream, offerSent = false;
+
+    async function start() {
+      const room = roomInput.value.trim().toUpperCase();
+      if (!room) return;
+      overlay.classList.add('hidden');
+      setStatus('Requesting camera...');
+
+      localStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: 1280, height: 720 },
+        audio: true,
+      });
+      localVideo.srcObject = localStream;
+
+      setStatus('Connecting to signaling server...');
+      const wsUrl = `wss://${location.host}/signal`;
+      ws = new WebSocket(wsUrl);
+
+      pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+      for (const track of localStream.getTracks()) pc.addTrack(track, localStream);
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate) ws.send(JSON.stringify({ type: 'ice', candidate: event.candidate }));
+      };
+      pc.onconnectionstatechange = () => setStatus(`Connection: ${pc.connectionState}`);
+
+      ws.addEventListener('open', () => {
+        ws.send(JSON.stringify({ type: 'join', room }));
+      });
+
+      ws.addEventListener('message', async (event) => {
+        const message = JSON.parse(event.data);
+
+        if (message.type === 'joined') {
+          setStatus(`In room ${room} — waiting for the Quest...`);
+          if (message.peerCount === 2 && !offerSent) await makeOffer();
+        } else if (message.type === 'peer-joined') {
+          if (message.peerCount === 2 && !offerSent) await makeOffer();
+        } else if (message.type === 'room-full') {
+          setStatus('Room already has two devices in it — try a different code.');
+        } else if (message.type === 'answer') {
+          await pc.setRemoteDescription(message.answer);
+        } else if (message.type === 'ice') {
+          await pc.addIceCandidate(message.candidate).catch(() => {});
+        }
+      });
+    }
+
+    async function makeOffer() {
+      offerSent = true;
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      ws.send(JSON.stringify({ type: 'offer', offer }));
+      setStatus('Offer sent — connecting...');
+    }
+
+    startBtn.addEventListener('click', start);
+  </script>
+</body>
+</html>

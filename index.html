@@ -45,13 +45,16 @@
   <script type="importmap">
   {
     "imports": {
-      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
     }
   }
   </script>
 
   <script type="module">
     import * as THREE from 'three';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 
     const statusEl = document.getElementById('status');
     const enterBtn = document.getElementById('enter-btn');
@@ -79,64 +82,137 @@
       });
     }
 
-    // --- Scene setup (renders in 2D before AR) ---
+    // --- Scene setup ---
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setPixelRatio(window.devicePixelRatio);
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.xr.enabled = true;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.0;
     document.body.prepend(renderer.domElement);
 
     const scene = new THREE.Scene();
-    // AR passthrough = transparent background
     scene.background = null;
 
     const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 100);
     camera.position.set(0, 1.6, 3);
 
-    // --- The hologram: a floating video plane (placeholder cube for now) ---
-    // Step 1: placeholder geometry
-    const geo = new THREE.PlaneGeometry(1.2, 1.8);
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0x7c3aed,
-      transparent: true,
-      opacity: 0.6,
-      side: THREE.DoubleSide
-    });
-    const hologram = new THREE.Mesh(geo, mat);
-    hologram.position.set(0, 1.2, -1.5);
-    hologram.rotation.y = 0;
-    scene.add(hologram);
-
-    // Border glow effect
-    const borderMat = new THREE.MeshBasicMaterial({
-      color: 0x7c3aed,
-      transparent: true,
-      opacity: 0.3,
-      wireframe: true
-    });
-    const border = new THREE.Mesh(new THREE.PlaneGeometry(1.26, 1.86), borderMat);
-    border.position.copy(hologram.position);
-    border.rotation.copy(hologram.rotation);
-    scene.add(border);
-
-    // Subtle floating animation
-    let time = 0;
-
-    // --- Lighting (for AR, we rely on passthrough, but add ambient for the model) ---
-    const ambient = new THREE.AmbientLight(0xffffff, 0.5);
+    // --- Lighting ---
+    const ambient = new THREE.AmbientLight(0xffffff, 0.6);
     scene.add(ambient);
-    const dirLight = new THREE.DirectionalLight(0xffffff, 1);
-    dirLight.position.set(1, 2, 1);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.5);
+    dirLight.position.set(2, 3, 2);
     scene.add(dirLight);
+    const fillLight = new THREE.DirectionalLight(0x8888ff, 0.4);
+    fillLight.position.set(-1, 0.5, -1);
+    scene.add(fillLight);
 
-    // --- Handle window resize ---
+    // --- Hologram group (holds the 3D model + effects) ---
+    const hologramGroup = new THREE.Group();
+    hologramGroup.position.set(0, 1.0, -1.5);
+    scene.add(hologramGroup);
+
+    // Don't auto-rotate in AR — user walks around it
+    let rotateInPlace = true;
+
+    // --- Load the 3D model ---
+    const loader = new GLTFLoader();
+    const dracoLoader = new DRACOLoader();
+    dracoLoader.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/');
+    loader.setDRACOLoader(dracoLoader);
+
+    let modelLoaded = false;
+
+    loader.load(
+      'model.glb',
+      (gltf) => {
+        const model = gltf.scene;
+        
+        // Center and scale the model
+        const box = new THREE.Box3().setFromObject(model);
+        const size = box.getSize(new THREE.Vector3());
+        const center = box.getCenter(new THREE.Vector3());
+        const maxDim = Math.max(size.x, size.y, size.z);
+        const scale = 1.8 / maxDim; // Fit to ~1.8m tall
+        model.scale.setScalar(scale);
+        
+        // Offset so model's feet are at Y=0
+        model.position.x = -center.x * scale;
+        model.position.y = -center.y * scale;
+        model.position.z = -center.z * scale;
+        
+        // Make all materials transparent with hologram glow
+        model.traverse((child) => {
+          if (child.isMesh) {
+            child.material = child.material.clone();
+            child.material.transparent = true;
+            child.material.opacity = 0.85;
+            child.material.depthWrite = false;
+            
+            // Add emissive glow
+            if (child.material.color) {
+              const hex = child.material.color.getHex();
+              child.material.emissive = new THREE.Color(hex);
+              child.material.emissiveIntensity = 0.15;
+            }
+            
+            // Edge glow via backface
+            child.material.side = THREE.DoubleSide;
+          }
+        });
+        
+        hologramGroup.add(model);
+
+        // --- Hologram glow ring at base ---
+        const ringGeo = new THREE.RingGeometry(0.6, 0.9, 64);
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: 0x7c3aed,
+          transparent: true,
+          opacity: 0.3,
+          side: THREE.DoubleSide,
+          depthWrite: false
+        });
+        const ring = new THREE.Mesh(ringGeo, ringMat);
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = -size.y * scale / 2 + 0.02;
+        hologramGroup.add(ring);
+
+        // Outer glow ring
+        const outerRingGeo = new THREE.RingGeometry(0.9, 1.1, 64);
+        const outerRingMat = new THREE.MeshBasicMaterial({
+          color: 0xa855f7,
+          transparent: true,
+          opacity: 0.15,
+          side: THREE.DoubleSide,
+          depthWrite: false
+        });
+        const outerRing = new THREE.Mesh(outerRingGeo, outerRingMat);
+        outerRing.rotation.x = -Math.PI / 2;
+        outerRing.position.y = -size.y * scale / 2 + 0.01;
+        hologramGroup.add(outerRing);
+
+        modelLoaded = true;
+        setStatus('3D hologram loaded — tap Enter', 'green');
+        enterBtn.disabled = false;
+      },
+      (xhr) => {
+        const pct = Math.round((xhr.loaded / xhr.total) * 100);
+        if (pct < 100) setStatus(`Loading model... ${pct}%`, 'yellow');
+      },
+      (err) => {
+        console.error('Model load error:', err);
+        setStatus('Failed to load 3D model', 'red');
+      }
+    );
+
+    // Resize
     window.addEventListener('resize', () => {
       camera.aspect = window.innerWidth / window.innerHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(window.innerWidth, window.innerHeight);
     });
 
-    // --- Enter AR button ---
+    // --- Enter AR ---
     enterBtn.addEventListener('click', async () => {
       if (!navigator.xr || !xrSupported) return;
 
@@ -147,6 +223,7 @@
         renderer.xr.setSession(session);
         enterBtn.classList.add('hidden');
         hintEl.classList.add('hidden');
+        rotateInPlace = false; // Stop auto-rotate in AR
         setStatus('Hologram active — walk around it', 'green');
       } catch (err) {
         setStatus(`AR session failed: ${err.message}`, 'red');
@@ -155,20 +232,31 @@
     });
 
     // --- Animation loop ---
+    let time = 0;
     function animate() {
       time += 0.01;
 
-      // Float up and down
-      hologram.position.y = 1.2 + Math.sin(time * 0.8) * 0.05;
-      border.position.copy(hologram.position);
+      if (modelLoaded) {
+        // Float
+        hologramGroup.position.y = 1.0 + Math.sin(time * 0.6) * 0.05;
+        
+        // Slow rotation (stops in AR mode)
+        if (rotateInPlace) {
+          hologramGroup.rotation.y += 0.008;
+        }
 
-      // Pulse opacity
-      mat.opacity = 0.5 + Math.sin(time * 1.2) * 0.15;
-      borderMat.opacity = 0.2 + Math.sin(time * 1.2) * 0.15;
-
-      // Slow rotation
-      hologram.rotation.y += 0.002;
-      border.rotation.y = hologram.rotation.y;
+        // Pulse opacity on all materials
+        const pulse = 0.75 + Math.sin(time * 1.2) * 0.15;
+        hologramGroup.children.forEach(child => {
+          if (child.isMesh && child.material) {
+            if (Array.isArray(child.material)) {
+              child.material.forEach(m => { if (m.opacity !== undefined) m.opacity = pulse; });
+            } else {
+              child.material.opacity = pulse;
+            }
+          }
+        });
+      }
 
       renderer.render(scene, camera);
     }

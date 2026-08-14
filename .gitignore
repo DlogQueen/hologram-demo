@@ -6,3 +6,7 @@ node_modules/
 *.mov
 *.png
 *.jpg
+
+# Generated from personal photos -- this repo is public, never commit a
+# likeness-derived model without deliberately deciding to make it public.
+model.glb
